@@ -1,0 +1,1390 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>정시 합격 예측 시뮬레이터 (10,000회 몬테카를로)</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- SheetJS (xlsx 파싱 및 셀 색상 추출용) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- Chart.js (인터랙티브 시뮬레이션 차트) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- Pretendard / Noto Sans KR 폰트 -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <style>
+    body {
+      font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Noto Sans KR', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    /* 커스텀 슬라이더 스타일 */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #2563eb;
+      cursor: pointer;
+      border: 2px solid #ffffff;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+      transition: transform 0.1s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+    .drag-active {
+      border-color: #2563eb !important;
+      background-color: #eff6ff !important;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 접속 인증 잠금 화면 (로그인 전 표시) -->
+  <div id="loginLockOverlay" class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 p-4">
+    <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden">
+      <div class="bg-slate-900 px-6 py-6 text-center text-white">
+        <div class="w-12 h-12 rounded-2xl bg-blue-600 mx-auto flex items-center justify-center font-extrabold text-2xl shadow-lg mb-3">M</div>
+        <h1 class="text-xl font-extrabold tracking-tight">정시 합격 예측 시뮬레이터</h1>
+        <p class="text-xs text-slate-300 mt-1">개인 전용 분석 대시보드 · 접속 인증</p>
+      </div>
+      <form id="loginForm" class="p-6 sm:p-7 space-y-4">
+        <div>
+          <label for="loginIdInput" class="block text-xs font-bold text-slate-700 mb-1.5">아이디</label>
+          <input type="text" id="loginIdInput" autocomplete="username" required placeholder="아이디 입력 (초기값: admin)" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+        <div>
+          <label for="loginPwInput" class="block text-xs font-bold text-slate-700 mb-1.5">비밀번호</label>
+          <input type="password" id="loginPwInput" autocomplete="current-password" required placeholder="비밀번호 입력 (초기값: 1234)" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+        <div class="flex items-center justify-between pt-1">
+          <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
+            <input type="checkbox" id="keepLoggedIn" class="w-4 h-4 accent-blue-600 rounded" />
+            로그인 상태 유지
+          </label>
+          <span class="text-[11px] text-slate-400">SHA-256 로컬 암호화 검증</span>
+        </div>
+        <div id="loginErrorMsg" class="hidden text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+          아이디 또는 비밀번호가 일치하지 않습니다.
+        </div>
+        <button type="submit" class="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold text-sm shadow-md transition">
+          로그인하여 대시보드 열기
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 계정/비밀번호 해시 생성기 모달 (로그인 후 접근 가능) -->
+  <div id="accountModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+    <div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <h3 class="text-base font-bold">개인 계정 및 비밀번호 변경 코드 생성기</h3>
+        <button id="closeAccountModalBtn" type="button" class="text-slate-400 hover:text-white text-lg font-bold px-2">✕</button>
+      </div>
+      <div class="p-5 space-y-4 text-sm">
+        <p class="text-xs text-slate-600 leading-relaxed">
+          깃허브(Public)에 올려도 실제 비밀번호가 노출되지 않도록 <strong>SHA-256 암호화 코드</strong>를 생성합니다. 원하는 아이디·비밀번호를 입력해 코드를 만든 뒤, <code class="bg-slate-100 px-1.5 py-0.5 rounded text-slate-800 font-mono">index.html</code> 상단의 <code class="bg-slate-100 px-1.5 py-0.5 rounded text-blue-700 font-mono">AUTH_HASH</code> 줄을 교체해 주세요.
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">새 아이디</label>
+            <input type="text" id="newAuthId" placeholder="예: myid" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">새 비밀번호</label>
+            <input type="text" id="newAuthPw" placeholder="예: 9876!@" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+        </div>
+        <button id="generateHashBtn" type="button" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition">
+          암호화 코드 생성하기
+        </button>
+        <div id="generatedHashBox" class="hidden space-y-2">
+          <label class="block text-xs font-bold text-emerald-700">아래 한 줄을 복사해 index.html의 AUTH_HASH 줄에 덮어씌우세요:</label>
+          <div class="flex items-center gap-2">
+            <input type="text" id="generatedHashOutput" readonly class="flex-1 bg-slate-100 border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-slate-800" />
+            <button id="copyHashBtn" type="button" class="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap">복사</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 상단 헤더 -->
+  <header class="bg-slate-900 text-white shadow-md sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-lg shadow-inner">M</div>
+        <h1 class="text-lg sm:text-xl font-bold tracking-tight">정시 합격 예측 시뮬레이터 <span class="text-blue-400 font-semibold">(10,000회 몬테카를로)</span></h1>
+        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          🔒 100% 로컬 브라우저 연산 (외부 서버 전송 없음)
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <label for="fileInput" class="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white text-sm font-semibold shadow-sm transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+          엑셀 파일 업로드 (.xlsx)
+        </label>
+        <input type="file" id="fileInput" accept=".xlsx,.xls" class="hidden" />
+        <button id="resetDemoBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium border border-slate-700 transition">
+          샘플 데이터
+        </button>
+        <button id="openAccountModalBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium border border-slate-700 transition">
+          계정 설정
+        </button>
+        <button id="logoutBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-200 text-sm font-medium border border-rose-500/30 transition">
+          로그아웃
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 드래그 앤 드롭 업로드 배너 -->
+  <div class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+    <div id="dropZone" class="border-2 border-dashed border-slate-300 bg-white rounded-xl p-3.5 text-center transition hover:border-blue-400 cursor-pointer">
+      <div class="flex flex-col sm:flex-row items-center justify-center gap-2 text-sm text-slate-600">
+        <span id="dataStatusBadge" class="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-100 text-amber-800">
+          현재: 예시 샘플 데이터 (6개 학과)
+        </span>
+        <span>여기에 <strong class="text-slate-800">표본추적결과.xlsx</strong> 또는 <strong class="text-slate-800">표본데이터_날짜.xlsx</strong> 파일을 드래그하거나 클릭해서 불러오세요.</span>
+      </div>
+    </div>
+    <!-- 알림 메시지 박스 -->
+    <div id="toastBox" class="hidden mt-3 px-4 py-3 rounded-xl text-sm font-medium border"></div>
+  </div>
+
+  <!-- 메인 레이아웃 -->
+  <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 flex-1">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- 좌측 사이드바: 시뮬레이션 변수 설정 -->
+      <aside class="lg:col-span-4 xl:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-5 lg:sticky lg:top-20">
+        <div>
+          <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+            <span class="w-2 h-5 bg-blue-600 rounded-full"></span>
+            시뮬레이션 변수 설정
+          </h2>
+          <p class="text-xs text-slate-500 mt-1">슬라이더를 조절하면 10,000회 시뮬레이션이 즉시 재계산됩니다.</p>
+        </div>
+
+        <!-- 분석 학과 선택 -->
+        <div>
+          <label for="deptSelect" class="block text-xs font-bold text-slate-700 mb-1.5">분석 학과 선택</label>
+          <select id="deptSelect" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500">
+          </select>
+        </div>
+
+        <hr class="border-slate-100" />
+
+        <!-- 슬라이더 그룹 -->
+        <div class="space-y-4">
+          <div>
+            <div class="flex justify-between text-xs font-semibold mb-1">
+              <span class="text-slate-700">타군 1순위 최초합 이탈률</span>
+              <span id="valExit1stFirst" class="text-blue-600 font-bold">85%</span>
+            </div>
+            <input type="range" id="sliderExit1stFirst" min="30" max="100" step="1" value="85" class="w-full" />
+            <p class="text-[11px] text-slate-400 mt-0.5">다른 군에 1순위로 최초합격한 경쟁자가 빠질 확률</p>
+          </div>
+
+          <div>
+            <div class="flex justify-between text-xs font-semibold mb-1">
+              <span class="text-slate-700">타군 2·3순위 최초합 이탈률</span>
+              <span id="valExitOtherFirst" class="text-blue-600 font-bold">65%</span>
+            </div>
+            <input type="range" id="sliderExitOtherFirst" min="20" max="100" step="1" value="65" class="w-full" />
+            <p class="text-[11px] text-slate-400 mt-0.5">타군 2·3순위에 최초합격한 표본의 이탈 확률</p>
+          </div>
+
+          <div>
+            <div class="flex justify-between text-xs font-semibold mb-1">
+              <span class="text-slate-700">타군 추가합격 이탈률</span>
+              <span id="valExitWaitlist" class="text-blue-600 font-bold">45%</span>
+            </div>
+            <input type="range" id="sliderExitWaitlist" min="10" max="90" step="1" value="45" class="w-full" />
+            <p class="text-[11px] text-slate-400 mt-0.5">다른 군 추합권 경쟁자가 실제 충원되어 빠질 확률</p>
+          </div>
+
+          <div>
+            <div class="flex justify-between text-xs font-semibold mb-1">
+              <span class="text-slate-700">보수적 안전 마진 (표본 외 변수)</span>
+              <span id="valSafetyMargin" class="text-rose-600 font-bold">+1명</span>
+            </div>
+            <input type="range" id="sliderSafetyMargin" min="-3" max="8" step="1" value="1" class="w-full" />
+            <p class="text-[11px] text-slate-400 mt-0.5">미표본 유입·눈치작전 대비 합격 컷 차감 인원</p>
+          </div>
+        </div>
+
+        <hr class="border-slate-100" />
+
+        <!-- 토글 스위치 -->
+        <div class="space-y-3">
+          <label class="flex items-center justify-between cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">진성 표본 가중치 적용</span>
+              <span class="text-[11px] text-slate-400">장기 유지(3일↑) 잔류↑, 빈번 이탈자 이탈↑</span>
+            </div>
+            <input type="checkbox" id="toggleStickiness" checked class="w-4 h-4 accent-blue-600 rounded cursor-pointer" />
+          </label>
+
+          <label class="flex items-center justify-between cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">허수·이상치 표본 자동 보정</span>
+              <span class="text-[11px] text-slate-400">칸수 괴리·불안정 표본 이탈률 상향</span>
+            </div>
+            <input type="checkbox" id="toggleOutlier" checked class="w-4 h-4 accent-blue-600 rounded cursor-pointer" />
+          </label>
+        </div>
+
+        <button id="rerunBtn" type="button" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold text-sm shadow-sm transition flex items-center justify-center gap-2">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          시뮬레이션 재실행 (10,000회)
+        </button>
+      </aside>
+
+      <!-- 우측 메인 대시보드 -->
+      <section class="lg:col-span-8 xl:col-span-9 space-y-6">
+
+        <!-- 4개 핵심 KPI 요약 카드 -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <!-- 카드 1: 최종 합격 확률 -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-bold text-slate-500">최종 합격 확률 (추합 포함)</div>
+            <div id="kpiTotalProb" class="text-3xl font-extrabold text-blue-600 mt-1.5 tracking-tight">0.0%</div>
+            <div id="kpiProbSub" class="text-xs text-slate-600 mt-1.5 font-medium">최초합 0.0% | 추합 0.0%</div>
+            <div id="kpiProbCount" class="text-[11px] text-slate-400 mt-0.5">(0 / 10,000회 합격)</div>
+          </div>
+
+          <!-- 카드 2: 예상 실질 등수 -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-bold text-slate-500">예상 실질 등수</div>
+            <div id="kpiExpectedRank" class="text-3xl font-extrabold text-slate-900 mt-1.5 tracking-tight">-등</div>
+            <div id="kpiRankSub" class="text-xs text-slate-600 mt-1.5 font-medium">표면 -등 → 실질 -등</div>
+            <div id="kpiCutoffSub" class="text-[11px] text-slate-400 mt-0.5">(적용 컷 -등)</div>
+          </div>
+
+          <!-- 카드 3: 최적 가/나/다군 조합 추천 -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-slate-500">최적 가·나·다군 조합</span>
+              <span id="kpiComboWinRate" class="text-xs font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">최소1합 -%</span>
+            </div>
+            <div id="kpiComboList" class="mt-2 space-y-1 text-xs text-slate-700 font-medium">
+              <div>가군: -</div>
+              <div>나군: -</div>
+              <div>다군: -</div>
+            </div>
+          </div>
+
+          <!-- 카드 4: 커트라인 대비 여유 마진 -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-bold text-slate-500">커트라인 대비 여유 마진</div>
+            <div id="kpiMargin" class="text-3xl font-extrabold text-emerald-600 mt-1.5 tracking-tight">+0.0명</div>
+            <div id="kpiMarginDesc" class="text-xs text-slate-600 mt-1.5 font-medium">추합 커트라인 대비 여유</div>
+            <div id="kpiFrontSummary" class="text-[11px] text-slate-400 mt-0.5">앞표본 -명 중 평균 -명 이탈</div>
+          </div>
+        </div>
+
+        <!-- 몬테카를로 10,000회 예상 등수 분포 차트 -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">몬테카를로 10,000회 예상 실질 등수 분포</h3>
+              <p id="chartSubtitle" class="text-xs text-slate-500 mt-0.5">앞표본 이탈 시뮬레이션 후 내가 최종 위치하게 될 등수 확률 분포</p>
+            </div>
+            <div class="flex items-center gap-3 text-xs font-semibold">
+              <span class="inline-flex items-center gap-1.5 text-emerald-700"><span class="w-3 h-3 rounded-sm bg-emerald-500 inline-block"></span>합격권 (적용 컷 이내)</span>
+              <span class="inline-flex items-center gap-1.5 text-rose-700"><span class="w-3 h-3 rounded-sm bg-rose-400 inline-block"></span>불합격권 (컷 초과)</span>
+            </div>
+          </div>
+          <div class="relative h-64 sm:h-72 w-full">
+            <canvas id="mcChart"></canvas>
+          </div>
+        </div>
+
+        <!-- 학과별 군 · 모집인원 · 예상 추합 설정 패널 -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <button id="toggleQuotaPanelBtn" type="button" class="w-full px-5 py-4 flex items-center justify-between bg-slate-50/70 hover:bg-slate-100/70 transition text-left">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">학과별 군 · 모집인원 · 예상 추합 설정 <span class="text-xs font-normal text-blue-600 ml-1">(자동 저장됨)</span></h3>
+              <p class="text-xs text-slate-500 mt-0.5">각 학과의 실제 일반전형 모집인원과 작년 평균 추가합격 인원을 입력하면 정확도가 극대화됩니다.</p>
+            </div>
+            <span id="quotaPanelIcon" class="text-slate-500 text-sm font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-200">접기 ▲</span>
+          </button>
+          <div id="quotaPanelBody" class="p-4 overflow-x-auto">
+            <table class="w-full text-sm text-left border-collapse">
+              <thead>
+                <tr class="border-b border-slate-200 text-xs font-bold text-slate-500 bg-slate-50">
+                  <th class="py-2.5 px-3">학과명</th>
+                  <th class="py-2.5 px-3 w-28">모집군</th>
+                  <th class="py-2.5 px-3 w-28">모집인원 (명)</th>
+                  <th class="py-2.5 px-3 w-32">예상 추합 (명)</th>
+                  <th class="py-2.5 px-3 w-28">내 표면등수</th>
+                  <th class="py-2.5 px-3 w-28 text-right">총 합격권</th>
+                </tr>
+              </thead>
+              <tbody id="quotaTableBody" class="divide-y divide-slate-100">
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 지원 후보 학과별 예측 비교 테이블 -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">지원 후보 학과별 예측 결과 비교</h3>
+              <p class="text-xs text-slate-500 mt-0.5">행을 클릭하면 해당 학과의 시뮬레이션 차트와 앞표본 상세 분석으로 전환됩니다.</p>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
+                  <th class="py-3 px-3">군</th>
+                  <th class="py-3 px-3">대학 / 학과명</th>
+                  <th class="py-3 px-3 text-center">모집+추합(적용컷)</th>
+                  <th class="py-3 px-3 text-center">표면등수</th>
+                  <th class="py-3 px-3 text-center">예상 실질등수</th>
+                  <th class="py-3 px-3 text-center">최초합 확률</th>
+                  <th class="py-3 px-3 text-center">최종 합격 확률</th>
+                  <th class="py-3 px-3 text-center">판정</th>
+                </tr>
+              </thead>
+              <tbody id="comparisonTableBody" class="divide-y divide-slate-100">
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 선택 학과 앞표본 개별 이탈 확률 분석기 -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h3 class="text-base font-bold text-slate-900">선택 학과 앞표본 개별 이탈 확률 분석 (<span id="inspectorDeptTitle" class="text-blue-600">-</span>)</h3>
+              <p class="text-xs text-slate-500 mt-0.5">내 앞등수 경쟁자 각각의 타군 합불 상태와 출석·이탈 이력을 종합해 산출한 개별 이탈 확률입니다.</p>
+            </div>
+            <span id="inspectorCountBadge" class="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">앞표본 0명</span>
+          </div>
+          <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
+            <table class="w-full text-xs sm:text-sm text-left border-collapse">
+              <thead class="sticky top-0 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500 z-10">
+                <tr>
+                  <th class="py-2.5 px-3 w-16">등수</th>
+                  <th class="py-2.5 px-3 w-24">상태</th>
+                  <th class="py-2.5 px-3 w-24">출석/이탈</th>
+                  <th class="py-2.5 px-3">가군 지원 현황</th>
+                  <th class="py-2.5 px-3">나군 지원 현황</th>
+                  <th class="py-2.5 px-3">다군 지원 현황</th>
+                  <th class="py-2.5 px-3 w-40">개별 이탈 확률</th>
+                </tr>
+              </thead>
+              <tbody id="frontSamplesBody" class="divide-y divide-slate-100">
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </section>
+    </div>
+  </main>
+
+  <footer class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-slate-400">
+    본 시뮬레이터는 업로드된 엑셀 표본과 설정된 이탈률 가정을 바탕으로 10,000회 무작위 추출을 수행하며, 모든 계산은 사용자 기기 내부에서만 실행됩니다.
+  </footer>
+
+  <script>
+    // =========================================================================
+    // 0. 접속 인증 (SHA-256 해시 검증 - 초기 아이디: admin / 비밀번호: 1234)
+    // =========================================================================
+    const AUTH_HASH = "06e859990d621968f61653c3d9f1994e3159b32d9c30a1e8f92c808f93473e3c";
+    const AUTH_SESSION_KEY = "jinhak_mc_auth_token_v1";
+
+    async function sha256Hex(text) {
+      const msgBuffer = new TextEncoder().encode(text);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", msgBuffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function checkAuthenticated() {
+      const savedToken = localStorage.getItem(AUTH_SESSION_KEY) || sessionStorage.getItem(AUTH_SESSION_KEY);
+      const overlay = document.getElementById("loginLockOverlay");
+      if (savedToken === AUTH_HASH) {
+        overlay.classList.add("hidden");
+        return true;
+      } else {
+        overlay.classList.remove("hidden");
+        return false;
+      }
+    }
+
+    // =========================================================================
+    // 1. 초기 데모 데이터셋 (6개 학과: 가군, 나군, 다군)
+    // =========================================================================
+    const DEMO_DATASET = [
+      {
+        dept: "고려대(서울) 스마트모빌리티학부(학·석사통합과정)",
+        defaultGroup: "가군",
+        defaultQuota: 14,
+        defaultWaitlist: 10,
+        myRank: 24,
+        samples: [
+          { rank: 1, status: "유지", appearDays: 5, dropCount: 0, kan: "8칸", ga: "고려대(서울) 2순위/최초합격", na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { rank: 2, status: "유지", appearDays: 4, dropCount: 0, kan: "8칸", ga: "고려대(서울) 2순위/최초합격", na: "서울대 1순위/최초합격", da: "-" },
+          { rank: 3, status: "유지", appearDays: 5, dropCount: 0, kan: "8칸", ga: "고려대(서울) 1순위/최초합격", na: "연세대(서울) 2순위/추가합격", da: "-" },
+          { rank: 4, status: "재유입", appearDays: 3, dropCount: 1, kan: "7칸", ga: "고려대(서울) 2순위/최초합격", na: "연세대(서울) 1순위/최초합격", da: "중앙대 3순위/최초합격" },
+          { rank: 5, status: "유지", appearDays: 5, dropCount: 0, kan: "7칸", ga: "고려대(서울) 2순위/최초합격", na: "서울대 1순위/추가합격", da: "-" },
+          { rank: 6, status: "유지", appearDays: 4, dropCount: 0, kan: "7칸", ga: "고려대(서울) 1순위/최초합격", na: "성균관대 2순위/최초합격", da: "-" },
+          { rank: 7, status: "신규유입", appearDays: 1, dropCount: 0, kan: "7칸", ga: "고려대(서울) 2순위/최초합격", na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { rank: 8, status: "유지", appearDays: 5, dropCount: 0, kan: "7칸", ga: "고려대(서울) 1순위/최초합격", na: "한양대(서울) 2순위/최초합격", da: "-" },
+          { rank: 9, status: "재유입", appearDays: 2, dropCount: 1, kan: "6칸", ga: "고려대(서울) 3순위/최초합격", na: "연세대(서울) 1순위/최초합격", da: "홍익대 2순위/최초합격" },
+          { rank: 10, status: "유지", appearDays: 4, dropCount: 0, kan: "6칸", ga: "고려대(서울) 1순위/최초합격", na: "연세대(서울) 2순위/불합격", da: "-" },
+          { rank: 11, status: "유지", appearDays: 5, dropCount: 0, kan: "6칸", ga: "고려대(서울) 2순위/최초합격", na: "연세대(서울) 1순위/추가합격", da: "-" },
+          { rank: 12, status: "유지", appearDays: 3, dropCount: 0, kan: "6칸", ga: "고려대(서울) 2순위/최초합격", na: "서울대 1순위/불합격", da: "중앙대 3순위/최초합격" },
+          { rank: 13, status: "신규유입", appearDays: 1, dropCount: 0, kan: "6칸", ga: "고려대(서울) 2순위/최초합격", na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { rank: 14, status: "유지", appearDays: 5, dropCount: 0, kan: "6칸", ga: "고려대(서울) 1순위/최초합격", na: "성균관대 2순위/추가합격", da: "-" },
+          { rank: 15, status: "유지", appearDays: 4, dropCount: 0, kan: "5칸", ga: "고려대(서울) 1순위/추가합격", na: "연세대(서울) 2순위/불합격", da: "인하대 3순위/최초합격" },
+          { rank: 16, status: "재유입", appearDays: 3, dropCount: 2, kan: "5칸", ga: "고려대(서울) 2순위/추가합격", na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { rank: 17, status: "유지", appearDays: 5, dropCount: 0, kan: "5칸", ga: "고려대(서울) 1순위/추가합격", na: "서강대 2순위/최초합격", da: "-" },
+          { rank: 18, status: "유지", appearDays: 4, dropCount: 0, kan: "5칸", ga: "고려대(서울) 2순위/추가합격", na: "연세대(서울) 1순위/추가합격", da: "-" },
+          { rank: 19, status: "신규유입", appearDays: 1, dropCount: 0, kan: "5칸", ga: "고려대(서울) 2순위/추가합격", na: "한양대(서울) 1순위/최초합격", da: "-" },
+          { rank: 20, status: "유지", appearDays: 5, dropCount: 0, kan: "5칸", ga: "고려대(서울) 1순위/추가합격", na: "연세대(서울) 2순위/불합격", da: "-" },
+          { rank: 21, status: "유지", appearDays: 3, dropCount: 0, kan: "5칸", ga: "고려대(서울) 2순위/추가합격", na: "성균관대 1순위/최초합격", da: "-" },
+          { rank: 22, status: "재유입", appearDays: 2, dropCount: 1, kan: "5칸", ga: "고려대(서울) 2순위/추가합격", na: "연세대(서울) 1순위/추가합격", da: "중앙대 3순위/추가합격" },
+          { rank: 23, status: "유지", appearDays: 4, dropCount: 0, kan: "5칸", ga: "고려대(서울) 1순위/추가합격", na: "한양대(서울) 2순위/불합격", da: "-" },
+          { rank: 24, status: "유지", appearDays: 5, dropCount: 0, kan: "5칸", ga: "고려대(서울) 1순위/추가합격(나)", na: "성균관대 2순위/최초합격", da: "중앙대 3순위/최초합격", isMe: true }
+        ]
+      },
+      {
+        dept: "성균관대 반도체시스템공학",
+        defaultGroup: "나군",
+        defaultQuota: 25,
+        defaultWaitlist: 18,
+        myRank: 36,
+        samples: generateSyntheticSamples("성균관대 반도체시스템공학", "나군", 36, [
+          { ga: "서울대 1순위/최초합격", da: "-" },
+          { ga: "연세대(서울) 1순위/최초합격", da: "-" },
+          { ga: "고려대(서울) 1순위/최초합격", da: "-" },
+          { ga: "연세대(서울) 1순위/추가합격", da: "중앙대 3순위/최초합격" },
+          { ga: "서강대 2순위/최초합격", da: "-" },
+          { ga: "고려대(서울) 2순위/불합격", da: "-" }
+        ])
+      },
+      {
+        dept: "연세대(서울) 시스템반도체공학",
+        defaultGroup: "나군",
+        defaultQuota: 12,
+        defaultWaitlist: 8,
+        myRank: 27,
+        samples: generateSyntheticSamples("연세대(서울) 시스템반도체공학", "나군", 27, [
+          { ga: "서울대 1순위/최초합격", da: "-" },
+          { ga: "서울대 1순위/추가합격", da: "-" },
+          { ga: "고려대(서울) 2순위/최초합격", da: "-" },
+          { ga: "고려대(서울) 2순위/불합격", da: "-" },
+          { ga: "KAIST/특수대 1순위/최초합격", da: "-" }
+        ])
+      },
+      {
+        dept: "한양대(서울) 미래자동차공학",
+        defaultGroup: "가군",
+        defaultQuota: 18,
+        defaultWaitlist: 14,
+        myRank: 21,
+        samples: generateSyntheticSamples("한양대(서울) 미래자동차공학", "가군", 21, [
+          { na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { na: "성균관대 1순위/최초합격", da: "-" },
+          { na: "성균관대 2순위/추가합격", da: "중앙대 3순위/최초합격" },
+          { na: "연세대(서울) 1순위/불합격", da: "-" }
+        ])
+      },
+      {
+        dept: "서강대 시스템반도체공학",
+        defaultGroup: "가군",
+        defaultQuota: 10,
+        defaultWaitlist: 9,
+        myRank: 23,
+        samples: generateSyntheticSamples("서강대 시스템반도체공학", "가군", 23, [
+          { na: "연세대(서울) 1순위/최초합격", da: "-" },
+          { na: "성균관대 1순위/최초합격", da: "-" },
+          { na: "성균관대 1순위/추가합격", da: "-" },
+          { na: "한양대(서울) 2순위/불합격", da: "-" }
+        ])
+      },
+      {
+        dept: "중앙대 AI학과",
+        defaultGroup: "다군",
+        defaultQuota: 16,
+        defaultWaitlist: 28,
+        myRank: 39,
+        samples: generateSyntheticSamples("중앙대 AI학과", "다군", 39, [
+          { ga: "고려대(서울) 1순위/최초합격", na: "연세대(서울) 2순위/최초합격" },
+          { ga: "서강대 1순위/최초합격", na: "성균관대 2순위/최초합격" },
+          { ga: "한양대(서울) 1순위/최초합격", na: "성균관대 2순위/추가합격" },
+          { ga: "경희대 1순위/최초합격", na: "서울시립대 2순위/추가합격" },
+          { ga: "한양대(서울) 1순위/불합격", na: "성균관대 2순위/불합격" }
+        ])
+      }
+    ];
+
+    function generateSyntheticSamples(deptName, group, myRank, patterns) {
+      const list = [];
+      const statuses = ["유지", "유지", "유지", "재유입", "신규유입"];
+      for (let r = 1; r < myRank; r++) {
+        const pat = patterns[r % patterns.length];
+        const st = statuses[(r * 3) % statuses.length];
+        const appearDays = st === "신규유입" ? 1 : (st === "재유입" ? 2 + (r % 2) : 4 + (r % 2));
+        const dropCount = st === "재유입" ? 1 : 0;
+        list.push({
+          rank: r,
+          status: st,
+          appearDays,
+          dropCount,
+          kan: r <= myRank * 0.5 ? "7칸" : "5칸",
+          ga: group === "가군" ? `${deptName} 1순위/최초합격` : (pat.ga || "-"),
+          na: group === "나군" ? `${deptName} 1순위/최초합격` : (pat.na || "-"),
+          da: group === "다군" ? `${deptName} 1순위/최초합격` : (pat.da || "-"),
+          isMe: false
+        });
+      }
+      list.push({
+        rank: myRank,
+        status: "유지",
+        appearDays: 5,
+        dropCount: 0,
+        kan: "5칸",
+        ga: group === "가군" ? `${deptName} 1순위/추가합격(나)` : "고려대(서울) 1순위/추가합격",
+        na: group === "나군" ? `${deptName} 1순위/추가합격(나)` : "성균관대 2순위/최초합격",
+        da: group === "다군" ? `${deptName} 2순위/추가합격(나)` : "중앙대 3순위/최초합격",
+        isMe: true
+      });
+      return list;
+    }
+
+    // =========================================================================
+    // 2. 전역 상태 관리 & LocalStorage 연동
+    // =========================================================================
+    const STORAGE_KEY = "jinhak_mc_dept_settings_v1";
+    let appState = {
+      departments: [],
+      selectedDept: "",
+      simResults: {},
+      chartInstance: null
+    };
+
+    function loadSavedSettings() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    function saveDeptSetting(deptName, field, value) {
+      const saved = loadSavedSettings();
+      if (!saved[deptName]) saved[deptName] = {};
+      saved[deptName][field] = value;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      } catch (e) {
+        console.warn("localStorage 저장 제한:", e);
+      }
+    }
+
+    function showToast(message, type = "info") {
+      const box = document.getElementById("toastBox");
+      box.classList.remove("hidden", "bg-blue-50", "text-blue-800", "border-blue-200", "bg-emerald-50", "text-emerald-800", "border-emerald-200", "bg-rose-50", "text-rose-800", "border-rose-200");
+      if (type === "success") {
+        box.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-200");
+      } else if (type === "error") {
+        box.classList.add("bg-rose-50", "text-rose-800", "border-rose-200");
+      } else {
+        box.classList.add("bg-blue-50", "text-blue-800", "border-blue-200");
+      }
+      box.textContent = message;
+    }
+
+    // =========================================================================
+    // 3. 엑셀(.xlsx) 파서 (SheetJS + 셀 배경색 감지)
+    // =========================================================================
+    function parseUploadedWorkbook(workbook) {
+      const sheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      if (!sheet || !sheet["!ref"]) {
+        throw new Error("시트에 데이터가 비어 있습니다.");
+      }
+
+      const range = XLSX.utils.decode_range(sheet["!ref"]);
+      const headers = [];
+      for (let C = range.s.c; C <= range.e.c; ++C) {
+        const cell = sheet[XLSX.utils.encode_cell({ r: range.s.r, c: C })];
+        headers.push(cell ? String(cell.v).trim() : "");
+      }
+
+      const isTrackFormat = headers.includes("현재상태") && headers.includes("등장일수");
+      const deptMap = {};
+
+      for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+        const rowVals = {};
+        let rowBgRgb = "";
+
+        for (let C = range.s.c; C <= range.e.c; ++C) {
+          const addr = XLSX.utils.encode_cell({ r: R, c: C });
+          const cell = sheet[addr];
+          const colName = headers[C];
+          if (!colName) continue;
+
+          rowVals[colName] = cell && cell.v !== undefined && cell.v !== null ? String(cell.v).trim() : "";
+
+          // 첫 번째 셀의 채우기 색상 추출 (FFEE58: 나, D9EAD3: 앞표본)
+          if (C === range.s.c && cell && cell.s) {
+            const fg = cell.s.fgColor || cell.s.start_color || cell.s.bgColor;
+            if (fg && fg.rgb) {
+              rowBgRgb = String(fg.rgb).toUpperCase();
+            }
+          }
+        }
+
+        const deptName = rowVals["학과명"];
+        if (!deptName) continue;
+
+        if (!deptMap[deptName]) {
+          deptMap[deptName] = {
+            dept: deptName,
+            samples: [],
+            myRank: null,
+            detectedGroup: null
+          };
+        }
+
+        const rankStr = isTrackFormat ? rowVals["최근등수"] : (rowVals["업데이트등수"] || rowVals["선택결과"]);
+        const rankMatch = rankStr.match(/(\d+)/);
+        const rankNum = rankMatch ? parseInt(rankMatch[1], 10) : null;
+
+        const status = isTrackFormat ? (rowVals["현재상태"] || "유지") : (rowVals["표본상태"] || "유지");
+        const appearDays = isTrackFormat ? (parseInt(rowVals["등장일수"], 10) || 1) : (status === "신규" ? 1 : 3);
+        const dropCount = isTrackFormat ? (parseInt(rowVals["이탈횟수"], 10) || 0) : 0;
+        const kan = isTrackFormat ? (rowVals["최근칸수"] || "-") : (rowVals["합격안정성"] || "-");
+        const ga = rowVals["가군"] || "-";
+        const na = rowVals["나군"] || "-";
+        const da = rowVals["다군"] || "-";
+
+        const isMe =
+          rowBgRgb.endsWith("FFEE58") ||
+          rankStr.includes("(나)") ||
+          (rowVals["선택결과"] && rowVals["선택결과"].includes("(나)")) ||
+          ga.includes("(나)") ||
+          na.includes("(나)") ||
+          da.includes("(나)");
+
+        const isGreenCell = rowBgRgb.endsWith("D9EAD3");
+
+        if (isMe && rankNum !== null) {
+          deptMap[deptName].myRank = rankNum;
+          if (ga.includes("(나)")) deptMap[deptName].detectedGroup = "가군";
+          else if (na.includes("(나)")) deptMap[deptName].detectedGroup = "나군";
+          else if (da.includes("(나)")) deptMap[deptName].detectedGroup = "다군";
+        }
+
+        // '신규이탈'이나 '이탈중' 상태인 행은 현재 경쟁자 풀에서 제외
+        if (status === "신규이탈" || status === "이탈중") {
+          continue;
+        }
+
+        deptMap[deptName].samples.push({
+          rank: rankNum,
+          status,
+          appearDays,
+          dropCount,
+          kan,
+          ga,
+          na,
+          da,
+          isMe,
+          isGreenCell
+        });
+      }
+
+      const resultList = Object.values(deptMap).map((d) => {
+        // 만약 (나) 표시가 명확하지 않으면 연초록 셀 개수로 내 등수 역산
+        if (d.myRank === null) {
+          const greenCount = d.samples.filter((s) => s.isGreenCell).length;
+          if (greenCount > 0) {
+            d.myRank = greenCount + 1;
+          } else {
+            const maxR = d.samples.reduce((acc, s) => (s.rank && s.rank > acc ? s.rank : acc), 1);
+            d.myRank = maxR;
+          }
+        }
+
+        // 가/나/다군 자동 추론
+        if (!d.detectedGroup) {
+          const shortDept = d.dept.split(" ")[0];
+          const sample = d.samples[0];
+          if (sample) {
+            if (sample.ga.includes(shortDept)) d.detectedGroup = "가군";
+            else if (sample.na.includes(shortDept)) d.detectedGroup = "나군";
+            else if (sample.da.includes(shortDept)) d.detectedGroup = "다군";
+          }
+        }
+
+        return {
+          dept: d.dept,
+          defaultGroup: d.detectedGroup || "가군",
+          defaultQuota: 15,
+          defaultWaitlist: 10,
+          myRank: d.myRank,
+          samples: d.samples
+        };
+      });
+
+      if (resultList.length === 0) {
+        throw new Error("유효한 학과 표본 데이터를 찾지 못했습니다. 엑셀 열 이름을 확인해 주세요.");
+      }
+
+      return resultList;
+    }
+
+    // =========================================================================
+    // 4. 타군 이탈 확률 산출 및 10,000회 몬테카를로 시뮬레이션 엔진
+    // =========================================================================
+    function getSimulationParams() {
+      return {
+        exit1stFirst: parseInt(document.getElementById("sliderExit1stFirst").value, 10) / 100,
+        exitOtherFirst: parseInt(document.getElementById("sliderExitOtherFirst").value, 10) / 100,
+        exitWaitlist: parseInt(document.getElementById("sliderExitWaitlist").value, 10) / 100,
+        safetyMargin: parseInt(document.getElementById("sliderSafetyMargin").value, 10),
+        useStickiness: document.getElementById("toggleStickiness").checked,
+        useOutlier: document.getElementById("toggleOutlier").checked
+      };
+    }
+
+    function calculateIndividualExitProb(sample, deptGroup, params) {
+      // 현재 분석 중인 학과가 속한 군을 제외한 나머지 2개 군의 합불 상태 확인
+      const otherGroups = [];
+      if (deptGroup !== "가군") otherGroups.push(sample.ga || "");
+      if (deptGroup !== "나군") otherGroups.push(sample.na || "");
+      if (deptGroup !== "다군") otherGroups.push(sample.da || "");
+
+      let baseExitProb = 0.08; // 타군 미지원 또는 전부 불합격인 진성 잔류 표본 기본 이탈률 (8%)
+
+      for (const text of otherGroups) {
+        if (!text || text === "-") continue;
+        const isFirstChoice = text.includes("1순위");
+        const isInitialPass = text.includes("최초합");
+        const isWaitlistPass = text.includes("추가합") || text.includes("추합");
+
+        let candidateProb = 0.08;
+        if (isInitialPass && isFirstChoice) {
+          candidateProb = params.exit1stFirst;
+        } else if (isInitialPass && !isFirstChoice) {
+          candidateProb = params.exitOtherFirst;
+        } else if (isWaitlistPass) {
+          candidateProb = isFirstChoice ? Math.min(0.95, params.exitWaitlist + 0.12) : params.exitWaitlist;
+        }
+        if (candidateProb > baseExitProb) {
+          baseExitProb = candidateProb;
+        }
+      }
+
+      // 시계열 진성도 가중치 반영
+      if (params.useStickiness) {
+        if (sample.status === "유지" && sample.appearDays >= 3) {
+          baseExitProb -= 0.12;
+        } else if (sample.dropCount >= 1 || sample.status === "재유입" || sample.status === "신규유입") {
+          baseExitProb += 0.12;
+        }
+      }
+
+      // 허수·이상치 보정 (낮은 칸수인데 최상위권에 갑자기 들어온 경우 등)
+      if (params.useOutlier) {
+        const kanMatch = (sample.kan || "").match(/(\d+)/);
+        const kanNum = kanMatch ? parseInt(kanMatch[1], 10) : null;
+        if (kanNum !== null && kanNum <= 3) {
+          baseExitProb += 0.10;
+        }
+      }
+
+      return Math.max(0.03, Math.min(0.97, baseExitProb));
+    }
+
+    function runMonteCarloForDept(deptObj, settings, params, trials = 10000) {
+      const group = settings.group;
+      const quota = Math.max(1, settings.quota);
+      const waitlist = Math.max(0, settings.waitlist);
+      const activeMyRank = Math.max(1, settings.myRank);
+      const effectiveInitialCut = Math.max(1, quota - params.safetyMargin);
+      const effectiveTotalCut = Math.max(1, quota + waitlist - params.safetyMargin);
+
+      // 내 앞표본 필터링 (등수 < 내 등수 또는 연초록 표시)
+      const frontSamples = deptObj.samples
+        .filter((s) => !s.isMe && ((s.rank !== null && s.rank < activeMyRank) || (s.rank === null && s.isGreenCell)))
+        .sort((a, b) => (a.rank || 999) - (b.rank || 999));
+
+      const enrichedFront = frontSamples.map((s) => ({
+        ...s,
+        exitProb: calculateIndividualExitProb(s, group, params)
+      }));
+
+      const nFront = enrichedFront.length;
+      const exitProbs = new Float64Array(nFront);
+      let expectedExits = 0;
+      for (let i = 0; i < nFront; i++) {
+        exitProbs[i] = enrichedFront[i].exitProb;
+        expectedExits += exitProbs[i];
+      }
+
+      let initialPassCount = 0;
+      let totalPassCount = 0;
+      let rankSum = 0;
+      const rankHistogram = {};
+
+      for (let t = 0; t < trials; t++) {
+        let remainingFront = 0;
+        for (let i = 0; i < nFront; i++) {
+          if (Math.random() >= exitProbs[i]) {
+            remainingFront++;
+          }
+        }
+        const simRank = remainingFront + 1;
+        rankSum += simRank;
+        rankHistogram[simRank] = (rankHistogram[simRank] || 0) + 1;
+
+        if (simRank <= effectiveInitialCut) {
+          initialPassCount++;
+        }
+        if (simRank <= effectiveTotalCut) {
+          totalPassCount++;
+        }
+      }
+
+      const initialProb = (initialPassCount / trials) * 100;
+      const totalProb = (totalPassCount / trials) * 100;
+      const expectedRank = rankSum / trials;
+      const margin = effectiveTotalCut - expectedRank;
+
+      return {
+        dept: deptObj.dept,
+        group,
+        quota,
+        waitlist,
+        effectiveInitialCut,
+        effectiveTotalCut,
+        surfaceRank: activeMyRank,
+        expectedRank,
+        initialProb,
+        totalProb,
+        totalPassCount,
+        margin,
+        frontCount: nFront,
+        expectedExits,
+        enrichedFront,
+        rankHistogram
+      };
+    }
+
+    // 최적 가·나·다군 3조합 추천 (3군 동시 탈락 확률 최소화)
+    function findBestPortfolio(resultsList) {
+      const byGroup = { "가군": [], "나군": [], "다군": [] };
+      resultsList.forEach((r) => {
+        if (byGroup[r.group]) byGroup[r.group].push(r);
+      });
+
+      const gaList = byGroup["가군"].length ? byGroup["가군"] : [null];
+      const naList = byGroup["나군"].length ? byGroup["나군"] : [null];
+      const daList = byGroup["다군"].length ? byGroup["다군"] : [null];
+
+      let bestCombo = null;
+      let bestScore = -Infinity;
+
+      for (const g of gaList) {
+        for (const n of naList) {
+          for (const d of daList) {
+            const pFailG = g ? 1 - g.totalProb / 100 : 1;
+            const pFailN = n ? 1 - n.totalProb / 100 : 1;
+            const pFailD = d ? 1 - d.totalProb / 100 : 1;
+            const atLeastOneWin = (1 - pFailG * pFailN * pFailD) * 100;
+
+            // 최소 1합 확률을 최우선으로 하되, 적정/소신 밸런스(과도한 하향만 모이는 것 방지) 보너스 부여
+            const activeItems = [g, n, d].filter(Boolean);
+            const avgProb = activeItems.reduce((acc, x) => acc + x.totalProb, 0) / (activeItems.length || 1);
+            const score = atLeastOneWin * 2.5 + avgProb * 0.2;
+
+            if (score > bestScore) {
+              bestScore = score;
+              bestCombo = { g, n, d, atLeastOneWin };
+            }
+          }
+        }
+      }
+      return bestCombo;
+    }
+
+    // =========================================================================
+    // 5. UI 렌더링 및 업데이트
+    // =========================================================================
+    function getDeptSettings(deptObj) {
+      const saved = loadSavedSettings()[deptObj.dept] || {};
+      return {
+        group: saved.group || deptObj.defaultGroup || "가군",
+        quota: saved.quota !== undefined ? Number(saved.quota) : deptObj.defaultQuota,
+        waitlist: saved.waitlist !== undefined ? Number(saved.waitlist) : deptObj.defaultWaitlist,
+        myRank: saved.myRank !== undefined ? Number(saved.myRank) : deptObj.myRank
+      };
+    }
+
+    function renderQuotaTable() {
+      const tbody = document.getElementById("quotaTableBody");
+      tbody.innerHTML = "";
+
+      appState.departments.forEach((deptObj) => {
+        const s = getDeptSettings(deptObj);
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-50";
+        tr.innerHTML = `
+          <td class="py-2.5 px-3 font-semibold text-slate-800">${deptObj.dept}</td>
+          <td class="py-2.5 px-3">
+            <select data-dept="${deptObj.dept}" data-field="group" class="quota-input w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-semibold bg-white">
+              <option value="가군" ${s.group === "가군" ? "selected" : ""}>가군</option>
+              <option value="나군" ${s.group === "나군" ? "selected" : ""}>나군</option>
+              <option value="다군" ${s.group === "다군" ? "selected" : ""}>다군</option>
+            </select>
+          </td>
+          <td class="py-2.5 px-3">
+            <input type="number" min="1" max="500" data-dept="${deptObj.dept}" data-field="quota" value="${s.quota}" class="quota-input w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-right" />
+          </td>
+          <td class="py-2.5 px-3">
+            <input type="number" min="0" max="500" data-dept="${deptObj.dept}" data-field="waitlist" value="${s.waitlist}" class="quota-input w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-right" />
+          </td>
+          <td class="py-2.5 px-3">
+            <input type="number" min="1" max="2000" data-dept="${deptObj.dept}" data-field="myRank" value="${s.myRank}" class="quota-input w-full rounded-lg border border-amber-300 bg-amber-50/60 px-2.5 py-1.5 text-xs font-bold text-slate-900 text-right" />
+          </td>
+          <td class="py-2.5 px-3 text-right font-bold text-blue-600">${s.quota + s.waitlist}명</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      document.querySelectorAll(".quota-input").forEach((el) => {
+        el.addEventListener("change", (e) => {
+          const deptName = e.target.getAttribute("data-dept");
+          const field = e.target.getAttribute("data-field");
+          const minVal = field === "myRank" || field === "quota" ? 1 : 0;
+          const val = field === "group" ? e.target.value : Math.max(minVal, parseInt(e.target.value, 10) || minVal);
+          saveDeptSetting(deptName, field, val);
+          renderQuotaTable();
+          runAllSimulations();
+        });
+      });
+    }
+
+    function renderDeptDropdown() {
+      const select = document.getElementById("deptSelect");
+      select.innerHTML = "";
+      appState.departments.forEach((d) => {
+        const s = getDeptSettings(d);
+        const opt = document.createElement("option");
+        opt.value = d.dept;
+        opt.textContent = `[${s.group}] ${d.dept}`;
+        if (d.dept === appState.selectedDept) opt.selected = true;
+        select.appendChild(opt);
+      });
+    }
+
+    function getJudgmentBadge(prob) {
+      if (prob >= 80) {
+        return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">안정</span>`;
+      } else if (prob >= 55) {
+        return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800">적정</span>`;
+      } else if (prob >= 30) {
+        return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">소신</span>`;
+      } else {
+        return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">위험</span>`;
+      }
+    }
+
+    function updateDashboardUI() {
+      const resultsList = Object.values(appState.simResults);
+      const activeRes = appState.simResults[appState.selectedDept] || resultsList[0];
+      if (!activeRes) return;
+
+      // 1. KPI 카드 업데이트
+      const totalProbEl = document.getElementById("kpiTotalProb");
+      totalProbEl.textContent = `${activeRes.totalProb.toFixed(1)}%`;
+      totalProbEl.className = `text-3xl font-extrabold mt-1.5 tracking-tight ${
+        activeRes.totalProb >= 75 ? "text-emerald-600" : activeRes.totalProb >= 45 ? "text-blue-600" : "text-rose-600"
+      }`;
+
+      const waitlistOnlyProb = Math.max(0, activeRes.totalProb - activeRes.initialProb);
+      document.getElementById("kpiProbSub").textContent = `최초합 ${activeRes.initialProb.toFixed(1)}% | 추합 ${waitlistOnlyProb.toFixed(1)}%`;
+      document.getElementById("kpiProbCount").textContent = `(${activeRes.totalPassCount.toLocaleString()} / 10,000회 합격)`;
+
+      document.getElementById("kpiExpectedRank").textContent = `${activeRes.expectedRank.toFixed(1)}등`;
+      document.getElementById("kpiRankSub").textContent = `표면 ${activeRes.surfaceRank}등 → 실질 ${activeRes.expectedRank.toFixed(1)}등`;
+      document.getElementById("kpiCutoffSub").textContent = `(모집 ${activeRes.quota}명 + 추합 ${activeRes.waitlist}명, 적용컷 ${activeRes.effectiveTotalCut}등)`;
+
+      const marginEl = document.getElementById("kpiMargin");
+      const sign = activeRes.margin >= 0 ? "+" : "";
+      marginEl.textContent = `${sign}${activeRes.margin.toFixed(1)}명`;
+      marginEl.className = `text-3xl font-extrabold mt-1.5 tracking-tight ${activeRes.margin >= 0 ? "text-emerald-600" : "text-rose-600"}`;
+      document.getElementById("kpiMarginDesc").textContent = activeRes.margin >= 0 ? "적용 커트라인 대비 여유 인원" : "적용 커트라인 대비 부족 인원";
+      document.getElementById("kpiFrontSummary").textContent = `앞표본 ${activeRes.frontCount}명 중 평균 ${activeRes.expectedExits.toFixed(1)}명 이탈 예상`;
+
+      // 최적 조합 추천
+      const combo = findBestPortfolio(resultsList);
+      if (combo) {
+        document.getElementById("kpiComboWinRate").textContent = `최소1합 ${combo.atLeastOneWin.toFixed(1)}%`;
+        const formatItem = (label, item) =>
+          item
+            ? `<div class="truncate"><span class="font-bold text-slate-900">${label}:</span> ${item.dept.split(" ")[0]} <span class="text-blue-600 font-bold">(${item.totalProb.toFixed(0)}%)</span></div>`
+            : `<div class="text-slate-400"><span class="font-bold">${label}:</span> 후보 없음</div>`;
+        document.getElementById("kpiComboList").innerHTML =
+          formatItem("가군", combo.g) + formatItem("나군", combo.n) + formatItem("다군", combo.d);
+      }
+
+      // 2. 몬테카를로 차트 업데이트
+      renderMonteCarloChart(activeRes);
+
+      // 3. 학과별 비교 테이블 업데이트
+      const compBody = document.getElementById("comparisonTableBody");
+      compBody.innerHTML = "";
+      resultsList.forEach((res) => {
+        const isSelected = res.dept === activeRes.dept;
+        const tr = document.createElement("tr");
+        tr.className = `cursor-pointer transition ${isSelected ? "bg-blue-50/80 font-semibold" : "hover:bg-slate-50"}`;
+        tr.innerHTML = `
+          <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-bold">${res.group}</span></td>
+          <td class="py-3 px-3 text-slate-900 ${isSelected ? "font-bold text-blue-700" : "font-medium"}">${res.dept}</td>
+          <td class="py-3 px-3 text-center text-slate-600">${res.quota}+${res.waitlist} <span class="font-bold text-slate-800">(${res.effectiveTotalCut}등)</span></td>
+          <td class="py-3 px-3 text-center text-slate-600">${res.surfaceRank}등</td>
+          <td class="py-3 px-3 text-center font-bold text-slate-900">${res.expectedRank.toFixed(1)}등</td>
+          <td class="py-3 px-3 text-center text-slate-700">${res.initialProb.toFixed(1)}%</td>
+          <td class="py-3 px-3 text-center font-extrabold ${res.totalProb >= 75 ? "text-emerald-600" : res.totalProb >= 45 ? "text-blue-600" : "text-rose-600"}">${res.totalProb.toFixed(1)}%</td>
+          <td class="py-3 px-3 text-center">${getJudgmentBadge(res.totalProb)}</td>
+        `;
+        tr.addEventListener("click", () => {
+          appState.selectedDept = res.dept;
+          document.getElementById("deptSelect").value = res.dept;
+          updateDashboardUI();
+        });
+        compBody.appendChild(tr);
+      });
+
+      // 4. 선택 학과 앞표본 상세 분석 테이블 업데이트
+      document.getElementById("inspectorDeptTitle").textContent = activeRes.dept;
+      document.getElementById("inspectorCountBadge").textContent = `내 앞표본 총 ${activeRes.frontCount}명 (예상 이탈 ${activeRes.expectedExits.toFixed(1)}명)`;
+
+      const frontBody = document.getElementById("frontSamplesBody");
+      frontBody.innerHTML = "";
+      if (activeRes.enrichedFront.length === 0) {
+        frontBody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">내 앞등수에 위치한 경쟁자 표본이 없습니다. (현재 1등)</td></tr>`;
+      } else {
+        activeRes.enrichedFront.forEach((s) => {
+          const pct = Math.round(s.exitProb * 100);
+          const barColor = pct >= 70 ? "bg-emerald-500" : pct >= 40 ? "bg-amber-400" : "bg-rose-500";
+          const statusBadge =
+            s.status === "유지"
+              ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-semibold">유지</span>`
+              : s.status === "신규유입"
+              ? `<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-700 text-xs font-semibold">신규유입</span>`
+              : `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-xs font-semibold">${s.status}</span>`;
+
+          const tr = document.createElement("tr");
+          tr.className = "hover:bg-slate-50";
+          tr.innerHTML = `
+            <td class="py-2.5 px-3 font-bold text-slate-800">${s.rank ? s.rank + "등" : "-"}</td>
+            <td class="py-2.5 px-3">${statusBadge}</td>
+            <td class="py-2.5 px-3 text-slate-600 text-xs">${s.appearDays}일 / 이탈 ${s.dropCount}회</td>
+            <td class="py-2.5 px-3 text-xs text-slate-700">${highlightChoiceText(s.ga)}</td>
+            <td class="py-2.5 px-3 text-xs text-slate-700">${highlightChoiceText(s.na)}</td>
+            <td class="py-2.5 px-3 text-xs text-slate-700">${highlightChoiceText(s.da)}</td>
+            <td class="py-2.5 px-3">
+              <div class="flex items-center gap-2">
+                <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div class="h-full ${barColor} rounded-full" style="width: ${pct}%"></div>
+                </div>
+                <span class="w-9 text-right font-bold text-xs text-slate-800">${pct}%</span>
+              </div>
+            </td>
+          `;
+          frontBody.appendChild(tr);
+        });
+      }
+    }
+
+    function highlightChoiceText(txt) {
+      if (!txt || txt === "-") return `<span class="text-slate-300">-</span>`;
+      if (txt.includes("최초합")) {
+        return `<span class="text-emerald-700 font-semibold">${txt}</span>`;
+      }
+      if (txt.includes("추가합") || txt.includes("추합")) {
+        return `<span class="text-blue-700 font-medium">${txt}</span>`;
+      }
+      return txt;
+    }
+
+    function renderMonteCarloChart(res) {
+      const ctx = document.getElementById("mcChart").getContext("2d");
+      const ranks = Object.keys(res.rankHistogram).map(Number).sort((a, b) => a - b);
+
+      const minR = ranks.length ? Math.max(1, ranks[0] - 1) : 1;
+      const maxR = ranks.length ? Math.max(ranks[ranks.length - 1] + 1, res.effectiveTotalCut + 2) : res.effectiveTotalCut + 3;
+
+      const labels = [];
+      const dataValues = [];
+      const bgColors = [];
+      const borderColors = [];
+
+      for (let r = minR; r <= maxR; r++) {
+        labels.push(`${r}등`);
+        const count = res.rankHistogram[r] || 0;
+        const pct = Number(((count / 10000) * 100).toFixed(2));
+        dataValues.push(pct);
+
+        if (r <= res.effectiveTotalCut) {
+          bgColors.push("rgba(16, 185, 129, 0.78)");
+          borderColors.push("rgb(5, 150, 105)");
+        } else {
+          bgColors.push("rgba(244, 63, 94, 0.72)");
+          borderColors.push("rgb(225, 29, 72)");
+        }
+      }
+
+      document.getElementById("chartSubtitle").textContent =
+        `${res.dept} | 적용 합격 컷: ${res.effectiveTotalCut}등 이내 (모집 ${res.quota} + 추합 ${res.waitlist} - 마진 ${res.quota + res.waitlist - res.effectiveTotalCut})`;
+
+      if (appState.chartInstance) {
+        appState.chartInstance.destroy();
+      }
+
+      appState.chartInstance = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: "발생 확률 (%)",
+              data: dataValues,
+              backgroundColor: bgColors,
+              borderColor: borderColors,
+              borderWidth: 1,
+              borderRadius: 6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: { duration: 220 },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (context) => {
+                  const rankNum = parseInt(context.label, 10);
+                  const statusTxt = rankNum <= res.effectiveTotalCut ? "합격권" : "불합격권";
+                  return ` 실질 ${context.label} 확률: ${context.parsed.y}% (${statusTxt})`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { font: { size: 11, weight: "600" } }
+            },
+            y: {
+              beginAtZero: true,
+              title: { display: true, text: "시뮬레이션 비율 (%)", font: { size: 11 } },
+              grid: { color: "#f1f5f9" }
+            }
+          }
+        }
+      });
+    }
+
+    function runAllSimulations() {
+      const params = getSimulationParams();
+      const newResults = {};
+      appState.departments.forEach((deptObj) => {
+        const settings = getDeptSettings(deptObj);
+        newResults[deptObj.dept] = runMonteCarloForDept(deptObj, settings, params, 10000);
+      });
+      appState.simResults = newResults;
+      updateDashboardUI();
+    }
+
+    function loadDataset(departmentsList, isDemo = false, fileName = "") {
+      appState.departments = departmentsList;
+      appState.selectedDept = departmentsList[0].dept;
+
+      const badge = document.getElementById("dataStatusBadge");
+      if (isDemo) {
+        badge.className = "inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-100 text-amber-800";
+        badge.textContent = `현재: 예시 샘플 데이터 (${departmentsList.length}개 학과)`;
+      } else {
+        badge.className = "inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-emerald-100 text-emerald-800";
+        badge.textContent = `업로드 완료: ${fileName} (${departmentsList.length}개 학과)`;
+      }
+
+      renderDeptDropdown();
+      renderQuotaTable();
+      runAllSimulations();
+    }
+
+    // =========================================================================
+    // 6. 이벤트 바인딩 & 초기화
+    // =========================================================================
+    function handleFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: "array", cellStyles: true });
+          const parsedDepts = parseUploadedWorkbook(workbook);
+          loadDataset(parsedDepts, false, file.name);
+          showToast(`'${file.name}'에서 ${parsedDepts.length}개 학과 데이터를 불러와 10,000회 시뮬레이션을 완료했습니다.`, "success");
+        } catch (err) {
+          showToast(`파일 분석 오류: ${err.message}`, "error");
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      // 로그인 상태 확인 및 폼 이벤트 바인딩
+      checkAuthenticated();
+
+      document.getElementById("loginForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const idVal = document.getElementById("loginIdInput").value.trim();
+        const pwVal = document.getElementById("loginPwInput").value;
+        const keep = document.getElementById("keepLoggedIn").checked;
+        const errBox = document.getElementById("loginErrorMsg");
+
+        const inputHash = await sha256Hex(`${idVal}:${pwVal}`);
+        if (inputHash === AUTH_HASH) {
+          errBox.classList.add("hidden");
+          if (keep) {
+            localStorage.setItem(AUTH_SESSION_KEY, AUTH_HASH);
+          } else {
+            sessionStorage.setItem(AUTH_SESSION_KEY, AUTH_HASH);
+          }
+          document.getElementById("loginPwInput").value = "";
+          checkAuthenticated();
+        } else {
+          errBox.classList.remove("hidden");
+        }
+      });
+
+      document.getElementById("logoutBtn").addEventListener("click", () => {
+        localStorage.removeItem(AUTH_SESSION_KEY);
+        sessionStorage.removeItem(AUTH_SESSION_KEY);
+        checkAuthenticated();
+      });
+
+      // 계정 설정(해시 생성기) 모달
+      const accountModal = document.getElementById("accountModal");
+      document.getElementById("openAccountModalBtn").addEventListener("click", () => {
+        accountModal.classList.remove("hidden");
+      });
+      document.getElementById("closeAccountModalBtn").addEventListener("click", () => {
+        accountModal.classList.add("hidden");
+      });
+      document.getElementById("generateHashBtn").addEventListener("click", async () => {
+        const nid = document.getElementById("newAuthId").value.trim();
+        const npw = document.getElementById("newAuthPw").value;
+        if (!nid || !npw) return;
+        const h = await sha256Hex(`${nid}:${npw}`);
+        document.getElementById("generatedHashOutput").value = `const AUTH_HASH = "${h}";`;
+        document.getElementById("generatedHashBox").classList.remove("hidden");
+      });
+      document.getElementById("copyHashBtn").addEventListener("click", () => {
+        const out = document.getElementById("generatedHashOutput");
+        out.select();
+        document.execCommand("copy");
+        showToast("암호화 코드가 복사되었습니다. index.html의 AUTH_HASH 줄을 교체해 주세요.", "success");
+      });
+
+      // 파일 업로드 & 드래그 앤 드롭
+      const fileInput = document.getElementById("fileInput");
+      const dropZone = document.getElementById("dropZone");
+
+      fileInput.addEventListener("change", (e) => handleFile(e.target.files[0]));
+      dropZone.addEventListener("click", () => fileInput.click());
+
+      ["dragenter", "dragover"].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropZone.classList.add("drag-active");
+        });
+      });
+      ["dragleave", "drop"].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropZone.classList.remove("drag-active");
+        });
+      });
+      dropZone.addEventListener("drop", (e) => {
+        const file = e.dataTransfer.files[0];
+        handleFile(file);
+      });
+
+      // 샘플 초기화 버튼
+      document.getElementById("resetDemoBtn").addEventListener("click", () => {
+        loadDataset(DEMO_DATASET, true);
+        showToast("초기 예시 샘플 데이터(6개 학과)로 되돌렸습니다.", "info");
+      });
+
+      // 학과 선택 드롭다운
+      document.getElementById("deptSelect").addEventListener("change", (e) => {
+        appState.selectedDept = e.target.value;
+        updateDashboardUI();
+      });
+
+      // 슬라이더 & 토글 실시간 연동
+      const bindSlider = (sliderId, labelId, formatter) => {
+        const el = document.getElementById(sliderId);
+        const lbl = document.getElementById(labelId);
+        el.addEventListener("input", () => {
+          lbl.textContent = formatter(el.value);
+          runAllSimulations();
+        });
+      };
+      bindSlider("sliderExit1stFirst", "valExit1stFirst", (v) => `${v}%`);
+      bindSlider("sliderExitOtherFirst", "valExitOtherFirst", (v) => `${v}%`);
+      bindSlider("sliderExitWaitlist", "valExitWaitlist", (v) => `${v}%`);
+      bindSlider("sliderSafetyMargin", "valSafetyMargin", (v) => `${Number(v) >= 0 ? "+" : ""}${v}명`);
+
+      document.getElementById("toggleStickiness").addEventListener("change", runAllSimulations);
+      document.getElementById("toggleOutlier").addEventListener("change", runAllSimulations);
+      document.getElementById("rerunBtn").addEventListener("click", () => {
+        runAllSimulations();
+        showToast("현재 변수 기준으로 10,000회 몬테카를로 시뮬레이션을 재실행했습니다.", "info");
+      });
+
+      // 모집인원 설정 패널 접기/펼치기
+      const toggleQuotaBtn = document.getElementById("toggleQuotaPanelBtn");
+      const quotaBody = document.getElementById("quotaPanelBody");
+      const quotaIcon = document.getElementById("quotaPanelIcon");
+      toggleQuotaBtn.addEventListener("click", () => {
+        const isHidden = quotaBody.classList.toggle("hidden");
+        quotaIcon.textContent = isHidden ? "펼치기 ▼" : "접기 ▲";
+      });
+
+      // 초기 데모 데이터 로드
+      loadDataset(DEMO_DATASET, true);
+    });
+  </script>
+</body>
+</html>
